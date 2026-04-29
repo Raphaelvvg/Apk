@@ -1,0 +1,78 @@
+name: Build Gartic Bot APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout código
+      uses: actions/checkout@v4
+
+    - name: Setup Java
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
+
+    - name: Setup Android SDK
+      run: |
+        mkdir -p $HOME/android-sdk/cmdline-tools
+        cd $HOME/android-sdk
+        wget -q https://dl.google.com/android/repository/commandlinetools-linux-latest.zip
+        unzip -q commandlinetools-linux-latest.zip
+        mv cmdline-tools cmdline-tools_temp
+        mkdir cmdline-tools
+        mv cmdline-tools_temp cmdline-tools/latest
+        export ANDROID_SDK_ROOT=$HOME/android-sdk
+        export PATH=$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin
+        yes | sdkmanager --licenses > /dev/null 2>&1
+        sdkmanager "build-tools;34.0.0" "platforms;android-34"
+
+    - name: Baixar modelo TensorFlow Lite
+      run: |
+        mkdir -p app/src/main/assets
+        wget -O app/src/main/assets/sketch_model.tflite \
+          https://storage.googleapis.com/download.tensorflow.org/models/tflite/quickdraw/sketch_recognizer.tflite
+
+    - name: Compilar APK
+      run: |
+        export ANDROID_HOME=$HOME/android-sdk
+        export PATH=$PATH:$ANDROID_HOME/build-tools/34.0.0
+        
+        # Criar keystore debug
+        keytool -genkey -v -keystore debug.keystore \
+          -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+          -storepass android -keypass android \
+          -dname "CN=Android Debug, O=Android, C=US"
+        
+        # Compilar resources
+        aapt package -f -M app/AndroidManifest.xml \
+          -I $ANDROID_HOME/platforms/android-34/android.jar \
+          -S app/src/main/res \
+          -A app/src/main/assets \
+          -F app_unsigned.apk
+        
+        # Compilar Java
+        javac -d . -cp $ANDROID_HOME/platforms/android-34/android.jar \
+          app/src/main/java/com/gartic/bot/*.java
+        
+        # Converter para DEX
+        dx --dex --output=classes.dex .
+        
+        # Adicionar DEX ao APK
+        aapt add app_unsigned.apk classes.dex
+        
+        # Assinar APK
+        apksigner sign --ks debug.keystore --ks-key-alias androiddebugkey \
+          --ks-pass pass:android --out gartic_bot.apk app_unsigned.apk
+
+    - name: Upload do APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: gartic-bot-apk
+        path: gartic_bot.apk
